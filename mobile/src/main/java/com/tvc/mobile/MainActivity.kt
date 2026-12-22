@@ -9,8 +9,9 @@ import android.provider.Settings
 import android.widget.*
 
 class MainActivity : Activity() {
-    private lateinit var ip: EditText
-    private lateinit var pin: EditText
+    private lateinit var info: TextView
+    private var ip = ""
+    private var tick: Runnable? = null
     private lateinit var tvs: LinearLayout
     private var discovery: NsdManager.DiscoveryListener? = null
     private val nsd by lazy { getSystemService(NSD_SERVICE) as NsdManager }
@@ -34,18 +35,28 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val prefs = getSharedPreferences("m", MODE_PRIVATE)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 100, 40, 60) }
         box.addView(TextView(this).apply { text = "TV Controller"; textSize = 30f; setTextColor(-1) })
         val connect = card(box, "Connect")
         tvs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; connect.addView(this) }
-        ip = field(connect, "TV IP (filled when you tap a TV)", prefs.getString("ip", "")!!)
-        pin = field(connect, "PIN shown on TV", prefs.getString("pin", "")!!)
+        info = TextView(this).apply { text = "Searching for your TV…"; setTextColor(-1); connect.addView(this) }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { connect.addView(this) }
+        tick = object : Runnable {
+            override fun run() {
+                if (SendService.status.isNotEmpty()) info.text = SendService.status
+                bar.visibility = if (SendService.percent < 0) 8 else 0
+                bar.progress = SendService.percent
+                bar.postDelayed(this, 300)
+            }
+        }.also { it.run() }
         val cast = card(box, "Play on TV")
         button(cast, "Stream a phone video") { pick("video/*", 1) }
         val url = field(cast, "Direct video URL", "")
         button(cast, "Play URL") { send(Intent().putExtra("url", url.text.toString().trim())) }
-        button(cast, "Play / Pause") { send(Intent()) }
+        val remote = card(box, "Remote")
+        listOf("Play / Pause" to "toggle", "⏪ Rewind" to "back", "Forward ⏩" to "fwd", "Volume +" to "volup",
+            "Volume −" to "voldown", "Mute" to "mute", "Exit player" to "stop")
+            .forEach { (t, c) -> button(remote, t) { send(Intent().putExtra("cmd", c)) } }
         button(cast, "Stop phone streaming") { stopService(Intent(this, SendService::class.java)) }
         val tools = card(box, "Tools")
         button(tools, "Send file to TV Downloads") { pick("*/*", 2) }
@@ -65,6 +76,7 @@ class MainActivity : Activity() {
         discovery = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(s: NsdServiceInfo) = runOnUiThread {
                 if (s.serviceName !in found) found[s.serviceName] = button(tvs, s.serviceName) { resolve(s) }
+                if (found.size == 1) resolve(s)
             }
             override fun onServiceLost(s: NsdServiceInfo) = runOnUiThread { found.remove(s.serviceName)?.let { tvs.removeView(it) } }
             override fun onDiscoveryStarted(t: String) {}
@@ -82,7 +94,7 @@ class MainActivity : Activity() {
 
     private fun resolve(s: NsdServiceInfo) = nsd.resolveService(s, object : NsdManager.ResolveListener {
         override fun onResolveFailed(i: NsdServiceInfo, e: Int) = runOnUiThread { Toast.makeText(this@MainActivity, "Tap the TV again", Toast.LENGTH_SHORT).show() }
-        override fun onServiceResolved(i: NsdServiceInfo) = runOnUiThread { ip.setText(i.host.hostAddress) }
+        override fun onServiceResolved(i: NsdServiceInfo) = runOnUiThread { ip = i.host.hostAddress ?: ""; send(Intent()) }
     })
 
     private fun pick(type: String, code: Int) =
@@ -94,9 +106,8 @@ class MainActivity : Activity() {
     }
 
     private fun send(i: Intent) {
-        val host = ip.text.toString().trim(); val code = pin.text.toString().trim()
-        getSharedPreferences("m", MODE_PRIVATE).edit().putString("ip", host).putString("pin", code).apply()
-        i.setClass(this, SendService::class.java).putExtra("ip", host).putExtra("pin", code)
+        if (ip.isEmpty()) { Toast.makeText(this, "No TV found yet", Toast.LENGTH_SHORT).show(); return }
+        i.setClass(this, SendService::class.java).putExtra("ip", ip)
         if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
     }
 }

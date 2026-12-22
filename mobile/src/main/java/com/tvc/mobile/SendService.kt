@@ -13,7 +13,9 @@ import java.net.*
 import java.util.concurrent.Executors
 
 class SendService : Service() {
-    private val queue = Executors.newSingleThreadExecutor()
+    companion object { @Volatile var status = ""; @Volatile var percent = -1 }
+    private val active = java.util.concurrent.atomic.AtomicInteger()
+    private val queue = Executors.newCachedThreadPool()
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
@@ -21,10 +23,11 @@ class SendService : Service() {
             .createNotificationChannel(NotificationChannel("s", "Transfers", NotificationManager.IMPORTANCE_LOW))
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "s") else Notification.Builder(this)
         startForeground(1, builder.setContentTitle("TV Controller is active").setSmallIcon(android.R.drawable.stat_sys_upload).build())
+        active.incrementAndGet()
         queue.execute {
-            val msg = runCatching { send(i!!) }.getOrElse { "Failed: ${it.message}" }
-            Handler(Looper.getMainLooper()).post { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
-            if (server == null) stopSelf(id)
+            status = runCatching { send(i!!) }.getOrElse { "Failed: ${it.message}" }
+            percent = -1
+            if (active.decrementAndGet() == 0 && server == null) stopSelf()
         }
         return START_NOT_STICKY
     }
@@ -81,11 +84,24 @@ class SendService : Service() {
         }
     }
 
-    private fun send(source: Intent): String {
-        var i = source
-        if (i.getBooleanExtra("stream", false)) i = Intent().putExtra("url", stream(i.data!!, i.getStringExtra("ip")!!))
-            .putExtra("ip", i.getStringExtra("ip")).putExtra("pin", i.getStringExtra("pin"))
+    private fun send(i: Intent): String {
         fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+        val host = i.getStringExtra("ip")!!
+        val prefs = getSharedPreferences("m", MODE_PRIVATE)
+        val id = prefs.getString("id", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("id", it).commit() }
+        fun open(path: String) = (URL("http://$host:8765/$path").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5000; requestMethod = "POST"
+            setRequestProperty("X-Id", id); setRequestProperty("X-Name", enc(Build.MODEL))
+        }
+        var tries = 0
+        while (true) {
+            val code = open("hello").responseCode
+            if (code == 200) break
+            if (code == 401) return "The TV denied this phone"
+            if (++tries > 20) return "Not approved. Tap the TV name to retry."
+            status = "Press Allow on the TV"
+            Thread.sleep(1500)
+        }
         var name = "file"; var size = -1L
         i.data?.let { u -> contentResolver.query(u, null, null, null, null)?.use {
             if (it.moveToFirst()) {
@@ -93,19 +109,29 @@ class SendService : Service() {
                 size = it.getLong(it.getColumnIndexOrThrow(OpenableColumns.SIZE))
             }
         } }
+        val streaming = i.getBooleanExtra("stream", false)
         val path = when {
+            streaming -> "play?u=${enc(stream(i.data!!, host))}"
             i.data != null -> "file?n=${enc(name)}"
             i.hasExtra("url") -> "play?u=${enc(i.getStringExtra("url")!!)}"
-            else -> "toggle"
+            i.hasExtra("cmd") -> "cmd?c=${i.getStringExtra("cmd")}"
+            else -> return "Connected to TV"
         }
-        val c = URL("http://${i.getStringExtra("ip")}:8765/$path").openConnection() as HttpURLConnection
-        c.connectTimeout = 5000; c.requestMethod = "POST"
-        c.setRequestProperty("X-Pin", i.getStringExtra("pin"))
-        i.data?.let { u ->
+        val c = open(path)
+        val upload = i.data != null && !streaming
+        if (upload) {
             require(size > 0) { "Unknown file size" }
             c.doOutput = true; c.setFixedLengthStreamingMode(size)
-            c.outputStream.use { out -> contentResolver.openInputStream(u)!!.use { it.copyTo(out, 65536) } }
+            c.outputStream.use { out -> contentResolver.openInputStream(i.data!!)!!.use { input ->
+                val buf = ByteArray(65536); var sent = 0L
+                while (true) {
+                    val n = input.read(buf); if (n < 0) break
+                    out.write(buf, 0, n); sent += n
+                    percent = (sent * 100 / size).toInt(); status = "Sending $name  $percent%"
+                }
+            } }
         }
-        return when (c.responseCode) { 200 -> "Done"; 403 -> "Wrong PIN"; else -> "TV error ${c.responseCode}" }
+        if (c.responseCode != 200) return "TV error ${c.responseCode}"
+        return if (upload) "Sent: $name" else if (streaming) "Streaming to TV" else "Done"
     }
 }

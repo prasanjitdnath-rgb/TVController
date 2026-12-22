@@ -5,27 +5,42 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.*
-import androidx.media3.ui.PlayerView
-import java.net.NetworkInterface
 
 class MainActivity : Activity() {
+    private lateinit var tick: Runnable
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         startService(Intent(this, TvService::class.java))
-        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
-        if (!prefs.contains("pin")) prefs.edit().putString("pin", (100000 + java.security.SecureRandom().nextInt(900000)).toString()).commit()
-        val ip = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-            .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }?.hostAddress ?: "No network"
-        fun label(t: String, size: Float, color: Int) = TextView(this).apply { text = t; textSize = size; setTextColor(color); gravity = 17 }
-        val view = PlayerView(this).apply { keepScreenOn = true }
+        fun label(t: String, size: Float) = TextView(this).apply { text = t; textSize = size; setTextColor(-1); gravity = 17 }
+        val status = label("", 22f)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 24); setBackgroundColor(0xFF0B1020.toInt())
-            addView(label("TV Receiver  •  PIN ${prefs.getString("pin", "")}", 28f, -1))
-            addView(label("Choose this TV in the phone app (IP $ip)", 16f, 0xFF9AA4C0.toInt()))
-            addView(view, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = 24 })
+            orientation = LinearLayout.VERTICAL; gravity = 17; setPadding(96, 48, 96, 48); setBackgroundColor(0xFF0B1020.toInt())
+            addView(label("TV Receiver", 36f))
+            addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 48; bottomMargin = 32 })
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
         })
+        var asking = false
+        val prefs = getSharedPreferences("tv", MODE_PRIVATE)
+        tick = object : Runnable {
+            override fun run() {
+                status.text = TvService.status
+                bar.visibility = if (TvService.percent < 0) 4 else 0
+                bar.progress = TvService.percent
+                val request = TvService.pending
+                if (request != null && !asking) {
+                    asking = true
+                    android.app.AlertDialog.Builder(this@MainActivity).setTitle("Allow ${request.second} to control this TV?")
+                        .setPositiveButton("Allow") { _, _ -> prefs.edit().putStringSet("ok", prefs.getStringSet("ok", emptySet())!! + request.first).apply() }
+                        .setNegativeButton("Deny") { _, _ -> TvService.denied.add(request.first) }
+                        .setOnDismissListener { TvService.pending = null; asking = false }.show()
+                }
+                status.postDelayed(this, 300)
+            }
+        }
+        tick.run()
         if (android.os.Build.VERSION.SDK_INT < 29) requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
-        view.postDelayed({ view.player = TvService.player }, 500)
         if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls())
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
     }

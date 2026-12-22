@@ -1,6 +1,7 @@
 package com.tvc.tv
 import android.content.Intent
 import android.net.Uri
+import android.media.AudioManager
 import android.content.ContentValues
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -20,7 +21,13 @@ import java.net.*
 import kotlin.concurrent.thread
 
 class TvService : MediaSessionService() {
-    companion object { var player: ExoPlayer? = null }
+    companion object {
+        var player: ExoPlayer? = null
+        @Volatile var status = "Ready. Open TV Controller on your phone."
+        @Volatile var percent = -1
+        @Volatile var pending: Pair<String, String>? = null
+        val denied = mutableSetOf<String>()
+    }
     private var session: MediaSession? = null
     private var server: ServerSocket? = null
     private val main = Handler(Looper.getMainLooper())
@@ -36,7 +43,10 @@ class TvService : MediaSessionService() {
         thread {
             try {
                 val s = ServerSocket(8765); server = s
-                while (!s.isClosed) s.accept().use { runCatching { handle(it) } }
+                while (!s.isClosed) {
+                    val c = s.accept()
+                    thread { c.use { runCatching { handle(it) }.onFailure { status = "Transfer failed"; percent = -1 } } }
+                }
             } catch (e: IOException) { }
         }
     }
@@ -54,19 +64,40 @@ class TvService : MediaSessionService() {
         val headers = generateSequence { input.line().ifEmpty { null } }
             .associate { it.substringBefore(":").lowercase() to it.substringAfter(":").trim() }
         fun reply(code: String) = sock.getOutputStream().write("HTTP/1.1 $code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-        if (headers["x-pin"] != getSharedPreferences("tv", MODE_PRIVATE).getString("pin", null)) {
-            Thread.sleep(1000); reply("403 Forbidden"); return
+        val id = headers["x-id"] ?: return
+        if (id in denied) { reply("401 Unauthorized"); return }
+        if (id !in getSharedPreferences("tv", MODE_PRIVATE).getStringSet("ok", emptySet())!!) {
+            if (pending == null) pending = id to URLDecoder.decode(headers["x-name"] ?: "Phone", "UTF-8")
+            reply("403 Forbidden"); return
         }
         val value = URLDecoder.decode(target.substringAfter("=", ""), "UTF-8")
         when (target.substringBefore("?")) {
             "/play" -> play(Uri.parse(value))
-            "/toggle" -> main.post { player?.let { if (it.isPlaying) it.pause() else it.play() } }
+            "/cmd" -> main.post { command(value) }
             "/file" -> save(input, File(value).name, headers["content-length"]!!.toLong())
         }
         reply("200 OK")
     }
 
-    private fun play(uri: Uri) = main.post { player?.run { setMediaItem(MediaItem.fromUri(uri)); prepare(); play() } }
+    private fun command(c: String) {
+        val p = player ?: return
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        fun volume(d: Int) = audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI)
+        when (c) {
+            "toggle" -> if (p.isPlaying) p.pause() else p.play()
+            "back" -> p.seekBack()
+            "fwd" -> p.seekForward()
+            "volup" -> volume(AudioManager.ADJUST_RAISE)
+            "voldown" -> volume(AudioManager.ADJUST_LOWER)
+            "mute" -> volume(AudioManager.ADJUST_TOGGLE_MUTE)
+            "stop" -> { p.stop(); p.clearMediaItems() }
+        }
+    }
+
+    private fun play(uri: Uri) = main.post {
+        player?.run { setMediaItem(MediaItem.fromUri(uri)); prepare(); play() }
+        startActivity(Intent(this, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 
     private fun save(input: InputStream, name: String, size: Long) {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -79,6 +110,8 @@ class TvService : MediaSessionService() {
                 val n = input.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                 if (n < 0) throw IOException("Incomplete")
                 out.write(buf, 0, n); left -= n
+                percent = ((size - left) * 100 / maxOf(size, 1)).toInt()
+                status = "Receiving $name  $percent%"
             }
         }
         val uri: Uri
@@ -96,6 +129,7 @@ class TvService : MediaSessionService() {
             file.outputStream().use { copy(it) }
             uri = FileProvider.getUriForFile(this, "com.tvc.tv.files", file)
         }
+        status = "Saved to Download: $name"; percent = -1
         if (ext == "apk") startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, apk)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
