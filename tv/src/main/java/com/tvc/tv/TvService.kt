@@ -34,7 +34,7 @@ class TvService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val p = ExoPlayer.Builder(this).setWakeMode(C.WAKE_MODE_NETWORK)
+        val p = ExoPlayer.Builder(this).setSeekBackIncrementMs(5000).setSeekForwardIncrementMs(5000).setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(AudioAttributes.DEFAULT, true).build()
         player = p
         session = MediaSession.Builder(this, p).build().also { addSession(it) }

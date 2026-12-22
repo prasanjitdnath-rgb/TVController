@@ -15,12 +15,13 @@ class MainActivity : Activity() {
         fun label(t: String, size: Float) = TextView(this).apply { text = t; textSize = size; setTextColor(-1); gravity = 17 }
         val status = label("", 22f)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = 17; setPadding(96, 48, 96, 48); setBackgroundColor(0xFF0B1020.toInt())
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = 17; setPadding(96, 48, 96, 48)
             addView(label("TV Receiver", 36f))
             addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 48; bottomMargin = 32 })
             addView(bar, LinearLayout.LayoutParams(-1, -2))
-        })
+        }
+        setContentView(android.widget.FrameLayout(this).apply { addView(BackgroundView(context)); addView(content) })
         var asking = false
         val prefs = getSharedPreferences("tv", MODE_PRIVATE)
         tick = object : Runnable {
