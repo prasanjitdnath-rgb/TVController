@@ -113,7 +113,7 @@ class SendService : Service() {
         val path = when {
             streaming -> "play?u=${enc(stream(i.data!!, host))}"
             i.data != null -> "file?n=${enc(name)}"
-            i.hasExtra("url") -> "play?u=${enc(i.getStringExtra("url")!!)}"
+            i.hasExtra("url") -> "web?u=${enc(i.getStringExtra("url")!!)}"
             i.hasExtra("cmd") -> "cmd?c=${i.getStringExtra("cmd")}"
             else -> return "Connected to TV"
         }

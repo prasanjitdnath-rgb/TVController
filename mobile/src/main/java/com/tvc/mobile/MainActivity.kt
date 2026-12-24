@@ -16,30 +16,52 @@ class MainActivity : Activity() {
     private var discovery: NsdManager.DiscoveryListener? = null
     private val nsd by lazy { getSystemService(NSD_SERVICE) as NsdManager }
 
-    private fun round(color: Long) = GradientDrawable().apply { setColor(color.toInt()); cornerRadius = 32f }
+    private var shared: String? = null
+    private lateinit var url: EditText
+    private val white = -1
+    private val muted = 0xFF9AA4C0.toInt()
 
-    private fun card(parent: LinearLayout, title: String) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = round(0xFF171E33); setPadding(40, 32, 40, 32)
-        parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 32 })
-        addView(TextView(context).apply { text = title; textSize = 18f; setTextColor(-1) })
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun round(vararg colors: Long) = GradientDrawable().apply {
+        cornerRadius = dp(16).toFloat()
+        if (colors.size == 1) setColor(colors[0].toInt()) else {
+            this.colors = IntArray(colors.size) { colors[it].toInt() }; orientation = GradientDrawable.Orientation.LEFT_RIGHT
+        }
     }
 
-    private fun button(parent: LinearLayout, t: String, f: () -> Unit) = Button(this).apply {
-        text = t; isAllCaps = false; setTextColor(-1); background = round(0xFF3D5AFE); setOnClickListener { f() }
-        parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 20 })
+    private fun text(parent: LinearLayout, t: String, size: Float, color: Int) =
+        TextView(this).apply { text = t; textSize = size; setTextColor(color); parent.addView(this) }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun card(parent: LinearLayout, title: String) = column().apply {
+        background = round(0xFF161C30); setPadding(dp(16), dp(14), dp(16), dp(16))
+        parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        text(this, title.uppercase(), 12f, muted).letterSpacing = 0.12f
     }
 
-    private fun field(parent: LinearLayout, h: String, v: String) = EditText(this).apply {
-        hint = h; setText(v); setSingleLine(); setTextColor(-1); setHintTextColor(0xFF9AA4C0.toInt()); parent.addView(this)
+    private fun button(parent: LinearLayout, t: String, primary: Boolean = false, f: () -> Unit) = Button(this).apply {
+        text = t; isAllCaps = false; setTextColor(white); textSize = 15f; stateListAnimator = null
+        background = if (primary) round(0xFF6A3DF0, 0xFF3D6BFF) else round(0xFF252D48)
+        setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); f() }
+        val inRow = parent.orientation == LinearLayout.HORIZONTAL
+        parent.addView(this, LinearLayout.LayoutParams(if (inRow) 0 else -1, dp(54), if (inRow) 1f else 0f).apply { topMargin = dp(10); marginStart = dp(4); marginEnd = dp(4) })
     }
+
+    private fun row(parent: LinearLayout) = LinearLayout(this).apply { parent.addView(this) }
+
+    private fun remote(parent: LinearLayout, label: String, cmd: String, primary: Boolean = false) =
+        button(parent, label, primary) { send(Intent().putExtra("cmd", cmd)) }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 100, 40, 60) }
-        box.addView(TextView(this).apply { text = "TV Controller"; textSize = 30f; setTextColor(-1) })
-        val connect = card(box, "Connect")
-        tvs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; connect.addView(this) }
-        info = TextView(this).apply { text = "Searching for your TV…"; setTextColor(-1); connect.addView(this) }
+        val box = column().apply { setPadding(dp(16), dp(16), dp(16), dp(24)) }
+        text(box, "TV Controller", 28f, white).typeface = android.graphics.Typeface.DEFAULT_BOLD
+        text(box, "Stream, share and control your TV", 14f, muted)
+        val connect = card(box, "Your TV")
+        tvs = column().also { connect.addView(it) }
+        info = text(connect, "Searching for your TV…", 14f, muted)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { connect.addView(this) }
         tick = object : Runnable {
             override fun run() {
@@ -49,24 +71,58 @@ class MainActivity : Activity() {
                 bar.postDelayed(this, 300)
             }
         }.also { it.run() }
-        val cast = card(box, "Play on TV")
-        button(cast, "Stream a phone video") { pick("video/*", 1) }
-        val url = field(cast, "Direct video URL", "")
-        button(cast, "Play URL") { send(Intent().putExtra("url", url.text.toString().trim())) }
-        val remote = card(box, "Remote")
-        listOf("Play / Pause" to "toggle", "⏪ Rewind" to "back", "Forward ⏩" to "fwd", "Volume +" to "volup",
-            "Volume −" to "voldown", "Mute" to "mute", "Exit player" to "stop")
-            .forEach { (t, c) -> button(remote, t) { send(Intent().putExtra("cmd", c)) } }
-        button(cast, "Stop phone streaming") { stopService(Intent(this, SendService::class.java)) }
-        val tools = card(box, "Tools")
-        button(tools, "Send file to TV Downloads") { pick("*/*", 2) }
-        button(tools, "Install APK on TV") { pick("application/vnd.android.package-archive", 2) }
-        button(tools, "Mirror screen") {
+
+        val link = card(box, "Play a link")
+        url = EditText(this).apply {
+            hint = "Paste a video or page link"; setSingleLine(); setTextColor(white); setHintTextColor(muted)
+            background = round(0xFF0B1020); setPadding(dp(14), dp(14), dp(14), dp(14))
+            link.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+        val actions = row(link)
+        button(actions, "Paste") {
+            val clip = (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+            url.setText(clip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty())
+        }
+        button(actions, "▶  Play on TV", true) { playLink(url.text.toString()) }
+
+        val media = card(box, "Phone to TV")
+        val one = row(media)
+        button(one, "🎬  Stream video", true) { pick("video/*", 1) }
+        button(one, "📁  Send file") { pick("*/*", 2) }
+        val two = row(media)
+        button(two, "📦  Install APK") { pick("application/vnd.android.package-archive", 2) }
+        button(two, "🪞  Mirror") {
             runCatching { startActivity(Intent(Settings.ACTION_CAST_SETTINGS)) }
                 .onFailure { Toast.makeText(this, "Use Screen Cast in quick settings", Toast.LENGTH_LONG).show() }
         }
-        setContentView(ScrollView(this).apply { setBackgroundColor(0xFF0B1020.toInt()); addView(box) })
+        button(media, "Stop phone streaming") { stopService(Intent(this, SendService::class.java)) }
+
+        val pad = card(box, "Remote")
+        val play = row(pad)
+        remote(play, "⏪", "back"); remote(play, "⏯", "toggle", true); remote(play, "⏩", "fwd")
+        val volume = row(pad)
+        remote(volume, "Vol −", "voldown"); remote(volume, "Mute", "mute"); remote(volume, "Vol +", "volup")
+        remote(pad, "Exit player", "stop")
+
+        setContentView(ScrollView(this).apply { setBackgroundColor(0xFF0B1020.toInt()); fitsSystemWindows = true; addView(box) })
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        readShare(intent)
+    }
+
+    // Links shared from YouTube, Facebook, a browser and so on
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); readShare(i) }
+
+    private fun readShare(i: Intent) {
+        if (i.action != Intent.ACTION_SEND) return
+        val link = i.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        url.setText(link)
+        if (ip.isEmpty()) shared = link else playLink(link)
+    }
+
+    private fun playLink(value: String) {
+        val link = Regex("https?://\\S+").find(value)?.value
+        if (link == null) Toast.makeText(this, "Paste a link first", Toast.LENGTH_SHORT).show()
+        else send(Intent().putExtra("url", link))
     }
 
     override fun onStart() {
@@ -94,7 +150,7 @@ class MainActivity : Activity() {
 
     private fun resolve(s: NsdServiceInfo) = nsd.resolveService(s, object : NsdManager.ResolveListener {
         override fun onResolveFailed(i: NsdServiceInfo, e: Int) = runOnUiThread { Toast.makeText(this@MainActivity, "Tap the TV again", Toast.LENGTH_SHORT).show() }
-        override fun onServiceResolved(i: NsdServiceInfo) = runOnUiThread { ip = i.host.hostAddress ?: ""; send(Intent()) }
+        override fun onServiceResolved(i: NsdServiceInfo) = runOnUiThread { ip = i.host.hostAddress ?: ""; val link = shared; shared = null; if (link != null) playLink(link) else send(Intent()) }
     })
 
     private fun pick(type: String, code: Int) =

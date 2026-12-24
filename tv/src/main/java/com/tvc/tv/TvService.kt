@@ -1,6 +1,8 @@
 package com.tvc.tv
 import android.content.Intent
 import android.net.Uri
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import android.media.AudioManager
 import android.content.ContentValues
 import android.net.nsd.NsdManager
@@ -23,6 +25,7 @@ import kotlin.concurrent.thread
 class TvService : MediaSessionService() {
     companion object {
         var player: ExoPlayer? = null
+        var instance: TvService? = null
         @Volatile var status = "Ready. Open TV Controller on your phone."
         @Volatile var percent = -1
         @Volatile var pending: Pair<String, String>? = null
@@ -37,6 +40,7 @@ class TvService : MediaSessionService() {
         val p = ExoPlayer.Builder(this).setSeekBackIncrementMs(5000).setSeekForwardIncrementMs(5000).setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(AudioAttributes.DEFAULT, true).build()
         player = p
+        instance = this
         session = MediaSession.Builder(this, p).build().also { addSession(it) }
         val info = NsdServiceInfo().apply { serviceName = "TV " + Build.MODEL; serviceType = "_tvc._tcp."; port = 8765 }
         (getSystemService(NSD_SERVICE) as NsdManager).registerService(info, NsdManager.PROTOCOL_DNS_SD, nsdListener)
@@ -73,6 +77,7 @@ class TvService : MediaSessionService() {
         val value = URLDecoder.decode(target.substringAfter("=", ""), "UTF-8")
         when (target.substringBefore("?")) {
             "/play" -> play(Uri.parse(value))
+            "/web" -> main.post { open(value) }
             "/cmd" -> main.post { command(value) }
             "/file" -> save(input, File(value).name, headers["content-length"]!!.toLong())
         }
@@ -80,6 +85,7 @@ class TvService : MediaSessionService() {
     }
 
     private fun command(c: String) {
+        if (c in listOf("toggle", "back", "fwd", "stop")) WebActivity.current?.let { it.command(c); return }
         val p = player ?: return
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
         fun volume(d: Int) = audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI)
@@ -94,7 +100,24 @@ class TvService : MediaSessionService() {
         }
     }
 
+    private fun open(link: String) {
+        val uri = Uri.parse(link)
+        if (uri.scheme !in listOf("http", "https")) return
+        val path = uri.path.orEmpty().lowercase()
+        WebActivity.current?.finish()
+        if (listOf(".mp4", ".mkv", ".webm", ".m3u8", ".mpd", ".mp3", ".m4a", ".mov").any { path.endsWith(it) }) { play(uri); return }
+        player?.run { stop(); clearMediaItems() }
+        startActivity(Intent(this, WebActivity::class.java).putExtra("url", link).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun playStream(uri: Uri, headers: Map<String, String>) {
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(headers)
+        player?.run { setMediaSource(DefaultMediaSourceFactory(this@TvService).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(uri))); prepare(); play() }
+        startActivity(Intent(this, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     private fun play(uri: Uri) = main.post {
+        WebActivity.current?.finish()
         player?.run { setMediaItem(MediaItem.fromUri(uri)); prepare(); play() }
         startActivity(Intent(this, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
@@ -142,5 +165,5 @@ class TvService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
-    override fun onDestroy() { runCatching { (getSystemService(NSD_SERVICE) as NsdManager).unregisterService(nsdListener) }; server?.close(); session?.release(); player?.release(); player = null; super.onDestroy() }
+    override fun onDestroy() { runCatching { (getSystemService(NSD_SERVICE) as NsdManager).unregisterService(nsdListener) }; server?.close(); session?.release(); player?.release(); player = null; instance = null; super.onDestroy() }
 }
